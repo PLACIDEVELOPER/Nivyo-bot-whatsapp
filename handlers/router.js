@@ -14,6 +14,12 @@ const {
 } = require('./common');
 const marriageDeclaration = require('./marriageDeclaration');
 
+const DATA_CONSENT_KINYARWANDA =
+  "🔒 *Kwemeza Ikoreshwa ry'Amakuru Bwite*\n\n" +
+  "Kugira ngo tubashe kugufasha mu busabe bwawe (nk'ibyemezo, inyandiko, n'izindi serivisi), tuzakusanya amakuru yawe bwite (harimo amazina yawe, nimero y'irangamuntu cyangwa pasiporo, cyangwa nimero ya telefoni/imeyili). Aya makuru azakoreshwa gusa mu gutegura no kunyuza ubusabe bwawe kuri Irembo. Ntabwo azagurishwa cyangwa ngo ahabwe abandi ku mpamvu z'ubucuruzi, hakurikijwe itegeko ry'u Rwanda rirengera amakuru bwite.\n\n" +
+  "Andika *1* (Ndemeye) kugira ngo ukomeze\n" +
+  "Andika *2* (Simbyemeye) kugira ngo uhagarike";
+
 function extractMessageText(messageOrText) {
   if (!messageOrText) return '';
   if (typeof messageOrText === 'string') return messageOrText;
@@ -68,6 +74,7 @@ async function handleMessage(from, messageOrText) {
 
   switch (session.step) {
     case 'CATEGORY':            return handleCategory(from, input, session);
+    case 'CONSENT_CONFIRM':     return handleConsentConfirm(from, input, session);
     case 'SERVICE_IN_CATEGORY': return handleServiceSelect(from, input, session);
     case 'CONFIRM_AGENT_FEE':   return handleAgentFeeConfirm(from, input, session);
     case 'ASK_MARRIAGE_DAY':    return marriageDeclaration.handleMarriageDay(from, input, session);
@@ -95,6 +102,18 @@ function categoryMenuText() {
   );
 }
 
+function serviceListText(category) {
+  let menu = `Wahisemo: *${category.name}*\n\nHitamo serivisi / Choose service:\n\n`;
+  const serviceNums = Object.keys(category.services || {}).sort((a, b) => Number(a) - Number(b));
+  for (const num of serviceNums) {
+    const svc = category.services[num];
+    const s = SERVICES[svc.key];
+    menu += `${num}. ${s ? s.name : svc.key}${svc.available ? '' : ' (coming soon)'}\n`;
+  }
+  menu += "\n(Andika '0' gusubira inyuma / type '0' to go back)";
+  return menu;
+}
+
 async function handleCategory(from, text, session) {
   const category = CATEGORIES[text];
   if (!category) {
@@ -107,17 +126,43 @@ async function handleCategory(from, text, session) {
 
   session.data.categoryKey = text;
   session.data.category = category.name;
+  session.step = 'CONSENT_CONFIRM';
+
+  await sendWhatsAppMessage(from, DATA_CONSENT_KINYARWANDA);
+}
+
+async function handleConsentConfirm(from, text, session) {
+  const normalized = text.trim().toLowerCase();
+  const agreed = ['1', 'ndemeye', 'agree', 'yego', 'yes'].includes(normalized);
+  const declined = ['2', 'simbyemeye', 'not', 'no', 'decline', 'oya'].includes(normalized);
+
+  if (declined) {
+    delete userSessions[from];
+    return sendWhatsAppMessage(
+      from,
+      "❌ Ntabwo dushobora gukomeza utabanje kwemeza ikoreshwa ry'amakuru yawe bwite. Andika *0* igihe cyose ushaka kongera gutangira."
+    );
+  }
+
+  if (!agreed) {
+    return sendWhatsAppMessage(
+      from,
+      "⚠️ Andika *1* (Ndemeye) kugira ngo ukomeze cyangwa *2* (Simbyemeye) kugira ngo uhagarike."
+    );
+  }
+
+  session.data.dataConsent = 'Agreed';
   session.step = 'SERVICE_IN_CATEGORY';
 
-  let menu = `Wahisemo: *${category.name}*\n\nHitamo serivisi / Choose service:\n\n`;
-  const serviceNums = Object.keys(category.services || {}).sort((a, b) => Number(a) - Number(b));
-  for (const num of serviceNums) {
-    const svc = category.services[num];
-    const s = SERVICES[svc.key];
-    menu += `${num}. ${s ? s.name : svc.key}${svc.available ? '' : ' (coming soon)'}\n`;
+  const category = CATEGORIES[session.data.categoryKey] ||
+    Object.values(CATEGORIES).find(c => c.name === session.data.category);
+
+  if (!category) {
+    userSessions[from] = { step: 'CATEGORY', data: {}, documents: [] };
+    return sendWhatsAppMessage(from, categoryMenuText());
   }
-  menu += "\n(Andika '0' gusubira inyuma / type '0' to go back)";
-  await sendWhatsAppMessage(from, menu);
+
+  await sendWhatsAppMessage(from, serviceListText(category));
 }
 
 async function handleServiceSelect(from, text, session) {
